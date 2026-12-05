@@ -1,0 +1,11 @@
+*.xml
+*.csv
+*.html
+*.xlsx
+*.zip
+data/
+!truefill/tests/sample_*.xml
+!truefill/tests/sample_*.csv
+__pycache__/
+*.pyc
+.env

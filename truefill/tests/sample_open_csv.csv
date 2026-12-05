@@ -1,0 +1,6 @@
+"ClientAccountID","CurrencyPrimary","FXRateToBase","AssetClass","Symbol","Conid","Multiplier","DateTime","Quantity","TradePrice","IBCommission","Buy/Sell","Open/CloseIndicator","LevelOfDetail","TradeID","Put/Call","Strike","Expiry","UnderlyingSymbol"
+"U0000031","USD","1","STK","QQ","3101","1","20260310;100000","100","2","-1.05","BUY","O","EXECUTION","P1","","","",""
+"U0000031","USD","1","OPT","QQ   260417C00003000","3102","100","20260312;100000","-1","0.40","-1.05","SELL","O","EXECUTION","P2","C","3","20260417","QQ"
+"Quantity","Symbol","PositionValue","Description","MarkPrice","ClientAccountID","ReportDate","CurrencyPrimary","AssetClass","Multiplier","FXRateToBase","Side","Conid","LevelOfDetail","PutCall","Strike","Expiry","UnderlyingSymbol"
+"100","QQ","250","QQ INC","2.5","U0000031","20260331","USD","STK","1","1","Long","3101","SUMMARY","","","",""
+"-1","QQ   260417C00003000","-25","QQ 17APR26 3 C","0.25","U0000031","20260331","USD","OPT","100","1","Short","3102","SUMMARY","C","3","20260417","QQ"
