@@ -644,6 +644,99 @@ def test_marks_period_end_fallback_matches_the_app():
                 assert got == want, (name, [p.name for p in order], got, want)
 
 
+# ------------------------------------------------- fetch: the Flex token goes to IBKR only (docs/specifications/2026-12-05-flex-fetch-ibkr-host-only.md)
+class _FakeOpener:
+    """Stands in for the network: answers SendRequest with `send`, then every poll with `poll`; records each URL."""
+    def __init__(self, send, poll="<FlexQueryResponse><FlexStatements/></FlexQueryResponse>"):
+        self.send, self.poll, self.urls = send, poll, []
+
+    def open(self, req, timeout=None):
+        import io
+        url = req.full_url if hasattr(req, "full_url") else req
+        self.urls.append(url)
+        body = self.send if "SendRequest" in url else self.poll
+        return io.BytesIO(body.encode())
+
+
+def _send_reply(url=None, ref="1234567890"):
+    u = f"<Url>{url}</Url>" if url is not None else ""
+    return f"<FlexStatementResponse><Status>Success</Status><ReferenceCode>{ref}</ReferenceCode>{u}</FlexStatementResponse>"
+
+
+def _fetch_with(opener):
+    import tempfile
+    from truefill import sources
+    saved = sources._opener
+    sources._opener = opener
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "s.xml"
+            sources.fetch_flex("TOKEN123", "999", out, tries=2, wait=0)
+            return out.read_text(encoding="utf-8")
+    finally:
+        sources._opener = saved
+
+
+def test_fetch_polls_the_ibkr_url_and_saves_the_statement():
+    o = _FakeOpener(_send_reply("https://gdcdyn.interactivebrokers.com/Universal/servlet/FlexStatementService.GetStatement"))
+    assert "<FlexQueryResponse" in _fetch_with(o)
+    assert len(o.urls) == 2 and o.urls[1].startswith("https://gdcdyn.interactivebrokers.com/"), o.urls
+
+
+def test_fetch_without_url_falls_back_to_the_fixed_ibkr_address():
+    from truefill.sources import FLEX_URL
+    o = _FakeOpener(_send_reply(None))
+    _fetch_with(o)
+    assert o.urls[1].startswith(FLEX_URL + "/GetStatement?"), o.urls
+
+
+def test_fetch_refuses_a_poll_url_outside_ibkr_before_sending_the_token():
+    for bad in ["http://gdcdyn.interactivebrokers.com/GetStatement", "https://evil.example/GetStatement",
+                "https://interactivebrokers.com.evil.example/x", "https://evilinteractivebrokers.com/x",
+                "https://:@gdcdyn.interactivebrokers.com/x", "https://gdcdyn.interactivebrokers.com:8443/x",
+                "ftp://interactivebrokers.com/x", "//evil.example/x", "not a url"]:
+        o = _FakeOpener(_send_reply(bad))
+        try:
+            _fetch_with(o)
+        except RuntimeError as e:
+            assert "not sending your token" in str(e), (bad, e)
+        else:
+            raise AssertionError(f"accepted {bad!r}")
+        assert len(o.urls) == 1, (bad, o.urls)          # only SendRequest went out
+
+
+def test_fetch_refuses_an_empty_reference_code():
+    o = _FakeOpener(_send_reply("https://gdcdyn.interactivebrokers.com/x", ref=""))
+    try:
+        _fetch_with(o)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("accepted an empty reference code")
+    assert len(o.urls) == 1, o.urls
+
+
+def test_fetch_refuses_a_redirect_outside_ibkr():
+    import urllib.error
+    import urllib.request
+    from truefill import sources
+    from truefill.sources import _IbkrOnlyRedirect
+    assert any(isinstance(x, _IbkrOnlyRedirect) for x in sources._opener.handlers)        # the real opener uses it
+    assert not any(type(x) is urllib.request.HTTPRedirectHandler for x in sources._opener.handlers)
+    h = _IbkrOnlyRedirect()
+    req = urllib.request.Request("https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/SendRequest?t=TOKEN123")
+    ok = h.redirect_request(req, None, 302, "Found", {}, "https://gdcdyn.interactivebrokers.com/x?t=TOKEN123")
+    assert ok is not None and ok.full_url.startswith("https://gdcdyn.interactivebrokers.com/")
+    for bad in ["https://evil.example/x?t=TOKEN123", "http://ndcdyn.interactivebrokers.com/x?t=TOKEN123"]:
+        try:
+            h.redirect_request(req, None, 302, "Found", {}, bad)
+        except urllib.error.HTTPError as e:
+            assert "not sending your token" in str(e.reason), e
+            assert "TOKEN123" not in e.url and "TOKEN123" not in str(e.filename), e.url
+        else:
+            raise AssertionError(f"followed a redirect to {bad!r}")
+
+
 if __name__ == "__main__":
     for n, fn in list(globals().items()):
         if n.startswith("test_"):

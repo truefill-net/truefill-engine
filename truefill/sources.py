@@ -8,6 +8,7 @@
 import csv
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -512,19 +513,52 @@ def parse_tws_fills(path) -> list[Fill]:
 
 
 FLEX_URL = "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService"
+_NOT_IBKR = "not sending your token there"
+
+
+def _is_ibkr(url: str) -> bool:
+    """https on interactivebrokers.com or a subdomain, default port, no user or password: the Worker's IBKR_HOST rule."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        host, port = (u.hostname or "").lower(), u.port
+    except ValueError:
+        return False
+    return (u.scheme == "https" and port in (None, 443) and u.username is None and u.password is None
+            and (host == "interactivebrokers.com" or host.endswith(".interactivebrokers.com")))
+
+
+class _IbkrOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """The token is in the query string, so a redirect would carry it along: follow redirects within IBKR only."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_ibkr(newurl):
+            safe = urllib.parse.urlsplit(newurl)._replace(query="", fragment="").geturl()   # the error never holds the token
+            raise urllib.error.HTTPError(safe, code, f"IBKR redirected outside interactivebrokers.com; {_NOT_IBKR}",
+                                         headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = urllib.request.build_opener(_IbkrOnlyRedirect())
 
 
 def fetch_flex(token: str, query_id: str, out, tries: int = 20, wait: float = 5.0) -> Path:
-    """Flex Web Service: SendRequest -> reference code -> GetStatement (retries while IBKR is still generating it)."""
+    """Flex Web Service: SendRequest -> reference code -> GetStatement (retries while IBKR is still generating it).
+    The token is only ever sent to https://*.interactivebrokers.com, redirects included."""
     def get(url):
+        if not _is_ibkr(url):
+            raise RuntimeError(f"IBKR returned an unexpected statement address; {_NOT_IBKR}")
         req = urllib.request.Request(url, headers={"User-Agent": "truefill/0.1"})
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with _opener.open(req, timeout=60) as r:
             return r.read().decode("utf-8", errors="replace")
     q = urllib.parse.urlencode({"t": token, "q": query_id, "v": "3"})
     resp = ET.fromstring(get(f"{FLEX_URL}/SendRequest?{q}"))
     if resp.findtext("Status") != "Success":
         raise RuntimeError(f"Flex request failed: {resp.findtext('ErrorCode')} {resp.findtext('ErrorMessage')}")
-    ref, base = resp.findtext("ReferenceCode"), resp.findtext("Url") or f"{FLEX_URL}/GetStatement"
+    ref = (resp.findtext("ReferenceCode") or "").strip()
+    base = (resp.findtext("Url") or "").strip() or f"{FLEX_URL}/GetStatement"
+    if not ref:
+        raise RuntimeError("IBKR's reply had no reference code; try again in a minute")
+    if not _is_ibkr(base):
+        raise RuntimeError(f"IBKR returned an unexpected statement address; {_NOT_IBKR}")
     for _ in range(tries):
         time.sleep(wait)
         body = get(f"{base}?{urllib.parse.urlencode({'t': token, 'q': ref, 'v': '3'})}")
